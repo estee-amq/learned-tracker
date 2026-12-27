@@ -168,7 +168,6 @@ const statsLine = document.getElementById("statsLine");
 function saveSettings() {
   try { localStorage.setItem("amqNewPerDay", newPerDayInput.value); } catch (e) {}
   const settings = {
-    defaultsVersion: 3,
     server: serverSelect.value,
     quality: qualitySelect.value,
     titlePref: titlePref.value,
@@ -210,8 +209,6 @@ function loadSettings() {
   if (!raw) return;
   try {
     const s = JSON.parse(raw);
-    // settings saved before these defaults changed get the new ones once
-    if (s.defaultsVersion !== 3) s.autoplay = false; // Autoplay became off by default
     if (s.server) serverSelect.value = s.server;
     if (s.quality) qualitySelect.value = s.quality;
     if (s.titlePref) titlePref.value = s.titlePref;
