@@ -30,7 +30,6 @@ let answerNames = new Map(); // amqSongId -> display names of every possible ans
 let dbSongs = [];            // optional main database (names only), used for answers, never for the playlist
 let fieldCache = new WeakMap(); // rebuilt with the answer index, since the alternative names come from it
 const LS_KEY_SETTINGS = "amqPlayerSettings";
-const LS_KEY_LEARNED = "amqPlayerLearned";
 const LS_KEY_VOLUME = "amqPlayerVolume";
 const CATEGORY_NAMES = ["Standard", "Chanting", "Character", "Instrumental"];
 let categoryOn = new Set(CATEGORY_NAMES); // all on = no category filtering
@@ -266,19 +265,6 @@ function loadSettings() {
   } catch (e) {}
 }
 
-function saveLearned() {
-  localStorage.setItem(LS_KEY_LEARNED, JSON.stringify(Array.from(learnedSet)));
-}
-
-function loadLearned() {
-  const raw = localStorage.getItem(LS_KEY_LEARNED);
-  if (!raw) return;
-  try {
-    const arr = JSON.parse(raw);
-    learnedSet = new Set(arr);
-  } catch (e) {}
-}
-
 function saveVolumeState() {
   const vol = {
     videoVolume: videoPlayer.volume,
@@ -351,7 +337,7 @@ let srs = {};
 const today = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 864e5); };
 const studying = () => playModeSelect.value === "study";
 function syncLearned() { learnedSet = new Set(Object.keys(srs).filter(k => srs[k].L).map(k => isNaN(k) ? k : Number(k))); }
-function saveSrs() { try { localStorage.setItem(LS_KEY_SRS, JSON.stringify(srs)); } catch (e) {} syncLearned(); saveLearned(); }
+function saveSrs() { try { localStorage.setItem(LS_KEY_SRS, JSON.stringify(srs)); } catch (e) {} syncLearned(); }
 // Days until the next review: the step's gap, shorter or longer depending on the guess rate
 function gapFor(b, c, w) {
   const tries = c + w;
@@ -363,15 +349,14 @@ function gapFor(b, c, w) {
   return b ? Math.max(1, Math.round(GAPS[b] * factor)) : 0;
 }
 function setStep(id, b) {
-  const old = srs[id] || { f: today(), L: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 };
+  const old = srs[id] || { f: today(), L: 0, c: 0, w: 0 };
   srs[id] = { ...old, f: old.f ?? today(), b, d: today() + gapFor(b, old.c, old.w) };
 }
 // Last day each song was heard, so "learned" can require a week without it
 const LS_KEY_HEARD = "amqPlayerHeard";
-let heard = {}, oldStats = {}, prevHeard;
+let heard = {}, prevHeard;
 try {
   heard = JSON.parse(localStorage.getItem(LS_KEY_HEARD)) || {};
-  oldStats = JSON.parse(localStorage.getItem("amqPlayerStats")) || {};
 } catch (e) {}
 // Exact time each song was last played, for the "last seen" text
 const LS_KEY_SEEN = "amqPlayerSeenAt";
@@ -391,15 +376,8 @@ function stampPlayed() {
     localStorage.setItem(LS_KEY_SEEN, JSON.stringify(seenAt));
   } catch (e) {}
 }
-function migrate(ids) { // previously learned songs: spread their first review over 30 days
-  ids.forEach(id => { if (!srs[id]) srs[id] = { b: 3, d: today() + Math.floor(Math.random() * 30), f: 0, L: 1, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 }; });
-}
 function loadSrs() {
-  try { srs = JSON.parse(localStorage.getItem(LS_KEY_SRS)) || null; } catch (e) { srs = null; }
-  if (!srs) { srs = {}; migrate(Array.from(learnedSet)); saveSrs(); }
-  Object.entries(srs).forEach(([id, e]) => { // progress saved by the previous version
-    if (e.L === undefined) Object.assign(e, { L: e.f === 0 ? 1 : 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 });
-  });
+  try { srs = JSON.parse(localStorage.getItem(LS_KEY_SRS)) || {}; } catch (e) { srs = {}; }
   syncLearned();
 }
 function recordResult(song, ok) {
@@ -461,13 +439,7 @@ function lastSeen(id) {
   const playing = playStamped && stampedId === id;
   const ts = playing ? prevSeen : seenAt[id];
   if (ts) return { text: "last played " + timeAgo(ts), exact: new Date(ts).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" }) };
-  const day = playing ? prevHeard : heard[id]; // older history only kept the day
-  if (day == null) return { text: "never played", exact: "" };
-  const n = today() - day;
-  return {
-    text: "last played " + (n <= 0 ? "today" : timeAgo(Date.now() - n * 864e5)),
-    exact: new Date(day * 864e5).toLocaleDateString(undefined, { dateStyle: "medium", timeZone: "UTC" }) + " (time not recorded)"
-  };
+  return { text: "never played", exact: "" };
 }
 let seenEl = null, seenId = null, seenExactShown = false;
 function updateLastSeen() {
@@ -2106,7 +2078,7 @@ function goPrev() {
 // An entry without a date does not affect Study today.
 function setNote(song, text) {
   const id = song.amqSongId;
-  srs[id] = srs[id] || { b: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0, L: 0 };
+  srs[id] = srs[id] || { b: 0, c: 0, w: 0, L: 0 };
   if (text.trim()) srs[id].note = text;
   else delete srs[id].note;
   saveSrs();
@@ -2179,14 +2151,14 @@ function refreshActiveRowTag() {
 // A song with no date (d) has not been studied yet, so Study today still treats it as new.
 function setMark(song, L) {
   const id = song.amqSongId;
-  srs[id] = srs[id] || { b: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 };
+  srs[id] = srs[id] || { b: 0, c: 0, w: 0 };
   srs[id].L = L;
   delete srs[id].s;
   delete srs[id].p; // a mark set by hand is not provisional
   saveSrs(); refreshLearnedUI();
 }
 
-function markLearned() { // "I know this"
+function markLearned() { // "Mark learned"
   const song = getCurrentSong();
   if (!song) return;
   if (!isTrackable(song)) { setAnswerFeedback(UNMATCHED_NOTE, "bad"); return; }
@@ -2197,7 +2169,7 @@ function markLearned() { // "I know this"
   setMark(song, 1);
 }
 
-function unmarkLearned() { // "Study again"
+function unmarkLearned() { // "Unmark"
   const song = getCurrentSong();
   if (!song || !isTrackable(song)) return;
   resolvedThisPlay = true;
@@ -2247,8 +2219,7 @@ function exportToday() {
 }
 
 function importLearned(json) {
-  if (Array.isArray(json)) migrate(json);             // old learned backup
-  else if (json && typeof json === "object" && Object.values(json).every(e => e && typeof e.b === "number")) srs = json;
+  if (json && typeof json === "object" && Object.values(json).every(e => e && typeof e.b === "number")) srs = json;
   else return;
   saveSrs();
   playlistDirty = true; applyFilters();
@@ -2612,7 +2583,7 @@ playlistEl.addEventListener("click", (e) => {
     const pos = Number(row.dataset.pos), song = songAtPosition(pos);
     const old = srs[song.amqSongId]?.note || "";
     const text = prompt(`Note for ${songTitle(song)} (max ${NOTE_MAX} characters)`, old);
-    if (text === null || text === old) return; // an older, longer note stays whole unless edited
+    if (text === null) return;
     setNote(song, text.slice(0, NOTE_MAX));
     row.innerHTML = rowInner(pos, song, isMasked(pos));
     if (noteSong && noteSong.amqSongId === song.amqSongId) showNote();
@@ -2832,7 +2803,6 @@ async function setupFolder(key, load) {
 loadSettings();
 applyVideoSize();
 applySuggestionSize();
-loadLearned();
 loadSrs();
 try { newPerDayInput.value = localStorage.getItem("amqNewPerDay") || 25; } catch (e) {}
 try { newOrderSelect.value = localStorage.getItem("amqNewOrder") || "easy"; } catch (e) {}
