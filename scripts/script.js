@@ -2164,7 +2164,10 @@ function markLearned() { // "Mark learned"
   if (!isTrackable(song)) { setAnswerFeedback(UNMATCHED_NOTE, "bad"); return; }
   resolvedThisPlay = true;
   const id = song.amqSongId, isNew = srs[id]?.d == null;
-  if (!(srs[id]?.b >= 3)) setStep(id, 3); // first review in about a week; keeps a later date
+  if (!(srs[id]?.b >= 3)) { // keeps a later date
+    setStep(id, 3);
+    srs[id].d = today() + 7 + Math.floor(Math.random() * 50); // first review in 1 to 8 weeks, so bulk marking doesn't pile up
+  }
   if (isNew) srs[id].f = 0; // doesn't use up today's new songs
   setMark(song, 1);
 }
