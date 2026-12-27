@@ -343,9 +343,10 @@ function resolveExportIds() {
 }
 
 // --- SPACED REVIEW ---
-// step 0 = missed (due now), 1..6 = come back after that many days; learned from step 3
+// step 0 = missed (due now), 1..8 = come back after that many days; learned from step 3
 const LS_KEY_SRS = "amqPlayerSrs";
-const GAPS = [0, 1, 3, 7, 16, 35, 90];
+const GAPS = [0, 1, 3, 7, 16, 35, 90, 180, 365];
+const NOTE_MAX = 100; // notes are quick memos
 let srs = {};
 const today = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 864e5); };
 const studying = () => playModeSelect.value === "study";
@@ -413,10 +414,11 @@ function recordResult(song, ok) {
   const last = playStamped ? prevHeard : heard[id];
   const weekGap = last != null && today() - last >= 7;
   if (!ok) {
-    const slip = !!srs[id]?.L && !srs[id].s; // first miss on a learned song: it stays learned for now
+    const slip = !!srs[id]?.L && !srs[id].s && !srs[id].p; // first miss on a learned song: it stays learned for now (not a provisional one)
     setStep(id, 0);
     if (slip) srs[id].s = 1;
     else { srs[id].L = 0; delete srs[id].s; }
+    delete srs[id].p;
     srs[id].w++;
     if (studying()) { // ask again a few songs later
       playedOrder.splice(Math.min(currentIndex + 7, playedOrder.length), 0, playedOrder[currentIndex]);
@@ -428,9 +430,12 @@ function recordResult(song, ok) {
     if (e?.s && e.b > 0 && e.d <= today()) delete e.s; // passed that check: slip forgiven
     const rescheduled = !retry && (!e || e.d <= today());
     if (retry) Object.assign(srs[id], { b: 2, d: today() + 3 });
-    else if (!e) setStep(id, 3);                               // first sight: check again in a week
-    else if (e.d <= today()) setStep(id, Math.min(e.b + 1, 6)); // only due songs move up
+    else if (!e) setStep(id, 4);                               // right on first sight: already known, check in about two weeks
+    else if (e.d <= today()) setStep(id, Math.min(e.b + 1, GAPS.length - 1)); // only due songs move up
     srs[id].c++;
+    // Right on the very first answer, and not heard in the past week: learned, but provisional until the next review
+    if (!e && srs[id].c + srs[id].w === 1 && (last == null || weekGap)) { srs[id].L = 1; srs[id].p = 1; }
+    else if (e?.d <= today() || weekGap) delete srs[id].p; // confirmed
     if (rescheduled) srs[id].d = today() + gapFor(srs[id].b, srs[id].c, srs[id].w); // count this answer too
     if (weekGap) srs[id].L = 1;
   }
@@ -495,7 +500,7 @@ function renderStats() {
   if (tries >= 4 && e.c / tries < 0.5) statsLine.append(". Troublesome: give it extra work");
   updateLastSeen();
 }
-// Today's session: due reviews (shuffled), then new songs picked in the chosen order, grouped by anime.
+// Today's session: due reviews (shuffled), then new songs in the chosen order, spread across anime.
 // New songs are paused while the review backlog is more than four days' worth of them.
 function buildSession(list) {
   const t = today();
@@ -510,9 +515,18 @@ function buildSession(list) {
   if (order === "random") shuffleArray(unseen);
   else if (order === "hard") unseen.sort((a, b) => (a.songDifficulty ?? 101) - (b.songDifficulty ?? 101)); // no value goes last
   else unseen.sort((a, b) => (b.songDifficulty || 0) - (a.songDifficulty || 0));
-  const fresh = unseen
-    .slice(0, room)
-    .sort((a, b) => (a.annId || 0) - (b.annId || 0));
+  // One new song per anime per day, so one answer doesn't give away the next. Songs from an anime already
+  // seen today only fill the places that no other anime can.
+  const animeKey = x => x.annId ?? "song:" + x.amqSongId;
+  const taken = new Set(tracked.filter(x => srs[x.amqSongId]?.f === t || srs[x.amqSongId]?.d <= t).map(animeKey));
+  const fresh = [], spare = [];
+  for (const x of unseen) {
+    if (fresh.length >= room) break;
+    const key = animeKey(x);
+    if (taken.has(key)) spare.push(x);
+    else { taken.add(key); fresh.push(x); }
+  }
+  fresh.push(...spare.slice(0, room - fresh.length));
   document.getElementById("sessionInfo").textContent =
     `Today: ${due.length} reviews, ${fresh.length} new songs.` + (due.length + fresh.length ? "" : " You're done for today.");
   return due.concat(fresh);
@@ -2168,6 +2182,7 @@ function setMark(song, L) {
   srs[id] = srs[id] || { b: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 };
   srs[id].L = L;
   delete srs[id].s;
+  delete srs[id].p; // a mark set by hand is not provisional
   saveSrs(); refreshLearnedUI();
 }
 
@@ -2595,9 +2610,10 @@ playlistEl.addEventListener("click", (e) => {
   if (!row) return;
   if (e.target.closest(".pl-note")) {
     const pos = Number(row.dataset.pos), song = songAtPosition(pos);
-    const text = prompt("Note for " + songTitle(song), srs[song.amqSongId]?.note || "");
-    if (text === null) return;
-    setNote(song, text);
+    const old = srs[song.amqSongId]?.note || "";
+    const text = prompt(`Note for ${songTitle(song)} (max ${NOTE_MAX} characters)`, old);
+    if (text === null || text === old) return; // an older, longer note stays whole unless edited
+    setNote(song, text.slice(0, NOTE_MAX));
     row.innerHTML = rowInner(pos, song, isMasked(pos));
     if (noteSong && noteSong.amqSongId === song.amqSongId) showNote();
     return;
