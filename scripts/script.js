@@ -168,7 +168,7 @@ const statsLine = document.getElementById("statsLine");
 function saveSettings() {
   try { localStorage.setItem("amqNewPerDay", newPerDayInput.value); } catch (e) {}
   const settings = {
-    defaultsVersion: 2,
+    defaultsVersion: 3,
     server: serverSelect.value,
     quality: qualitySelect.value,
     titlePref: titlePref.value,
@@ -211,7 +211,7 @@ function loadSettings() {
   try {
     const s = JSON.parse(raw);
     // settings saved before these defaults changed get the new ones once
-    if (s.defaultsVersion !== 2) Object.assign(s, { autoNext: true, autoplay: true, dub: "exclude" });
+    if (s.defaultsVersion !== 3) s.autoplay = false; // Autoplay became off by default
     if (s.server) serverSelect.value = s.server;
     if (s.quality) qualitySelect.value = s.quality;
     if (s.titlePref) titlePref.value = s.titlePref;
@@ -336,6 +336,12 @@ const NOTE_MAX = 100; // notes are quick memos
 let srs = {};
 const today = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 864e5); };
 const studying = () => playModeSelect.value === "study";
+// Study today sets its own order, so Shuffle is greyed out there (its setting is kept for the other modes)
+function syncShuffleToggle() {
+  shuffleToggle.disabled = studying();
+  shuffleToggle.parentElement.style.opacity = studying() ? 0.45 : "";
+  shuffleToggle.parentElement.title = studying() ? "Study today sets its own order" : "Play the songs in random order";
+}
 function syncLearned() { learnedSet = new Set(Object.keys(srs).filter(k => srs[k].L).map(k => isNaN(k) ? k : Number(k))); }
 function saveSrs() { try { localStorage.setItem(LS_KEY_SRS, JSON.stringify(srs)); } catch (e) {} syncLearned(); }
 // Days until the next review: the step's gap, shorter or longer depending on the guess rate
@@ -1690,6 +1696,7 @@ function jumpTo(pos) {
 
 function applyFilters() {
   ignoreMissing = ignoreMissingToggle.checked;
+  syncShuffleToggle();
   shuffleEnabled = shuffleToggle.checked;
   autoplay = autoplayToggle.checked;
   loopAudio = loopToggle.checked;
@@ -2804,6 +2811,7 @@ async function setupFolder(key, load) {
 
 // --- INIT ---
 loadSettings();
+syncShuffleToggle();
 applyVideoSize();
 applySuggestionSize();
 loadSrs();
