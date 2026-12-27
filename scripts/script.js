@@ -943,13 +943,15 @@ function renderOtherAnswers() {
 }
 
 // Shift+Enter: in guess mode a hidden answer is revealed first, the next press moves on
+document.getElementById("skipBtn").addEventListener("click", () => skipSong());
+
 function skipSong() {
   clearTimeout(ansTimer);
   closeAnswerDropdown();
   if (guessMode && guessHidden && getCurrentSong()) {
     recordResult(getCurrentSong(), false); // gave up
     applyGuessMode(false);
-    setAnswerFeedback("Answer revealed — Shift+Enter again for the next song", "");
+    setAnswerFeedback("Answer revealed — press Skip or Shift+Enter again for the next song", "");
     return;
   }
   goNext(true);
