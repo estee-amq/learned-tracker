@@ -363,7 +363,7 @@ function gapFor(b, c, w) {
 }
 function setStep(id, b) {
   const old = srs[id] || { f: today(), L: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 };
-  srs[id] = { ...old, b, d: today() + gapFor(b, old.c, old.w) };
+  srs[id] = { ...old, f: old.f ?? today(), b, d: today() + gapFor(b, old.c, old.w) };
 }
 // Last day each song was heard, so "learned" can require a week without it
 const LS_KEY_HEARD = "amqPlayerHeard";
@@ -409,11 +409,11 @@ function recordResult(song, ok) {
   }
   if (!guessMode) return;
   resolvedThisPlay = true;
-  const id = song.amqSongId, e = srs[id];
+  const id = song.amqSongId, e = srs[id]?.d != null ? srs[id] : undefined; // a mark alone is not a schedule
   const last = playStamped ? prevHeard : heard[id];
   const weekGap = last != null && today() - last >= 7;
   if (!ok) {
-    const slip = !!e?.L && !e.s; // first miss on a learned song: it stays learned for now
+    const slip = !!srs[id]?.L && !srs[id].s; // first miss on a learned song: it stays learned for now
     setStep(id, 0);
     if (slip) srs[id].s = 1;
     else { srs[id].L = 0; delete srs[id].s; }
@@ -447,7 +447,7 @@ function refreshLearnedUI() {
 }
 function nextReviewText(song) {
   const e = srs[song.amqSongId];
-  if (!e) return "New song";
+  if (!e || e.d == null) return "New song";
   const n = e.d - today();
   return n <= 0 ? "Due for review" : n === 1 ? "Next review tomorrow" : `Next review in ${n} days`;
 }
@@ -506,7 +506,7 @@ function buildSession(list) {
   const started = Object.values(srs).filter(e => e.f === t).length;
   const room = due.length > perDay * 4 ? 0 : Math.max(0, perDay - started);
   const order = newOrderSelect.value;
-  const unseen = tracked.filter(s => !srs[s.amqSongId]);
+  const unseen = tracked.filter(s => srs[s.amqSongId]?.d == null);
   if (order === "random") shuffleArray(unseen);
   else if (order === "hard") unseen.sort((a, b) => (a.songDifficulty ?? 101) - (b.songDifficulty ?? 101)); // no value goes last
   else unseen.sort((a, b) => (b.songDifficulty || 0) - (a.songDifficulty || 0));
@@ -974,6 +974,7 @@ function resetAnswer() {
   playStamped = false;
   clearTimeout(advanceTimer);
   advanceTimer = null;
+  noteHold = false;
   answerInput.value = "";
   closeAnswerDropdown();
   setAnswerFeedback("", "");
@@ -1211,7 +1212,14 @@ function rowInner(pos, song, masked) {
   const sub = [song.songName, f.artist[0], song.songType].filter(Boolean).join(" • ");
   return `<span class="pl-idx">${pos + 1}</span>
     <span class="pl-main"><div class="pl-title">${esc(songTitle(song))}</div><div class="pl-sub">${esc(sub)}</div></span>
-    <span class="pl-actions"><span class="pl-tag">${learned ? "✓" : ""}</span><button class="pl-del" title="Remove from list">✕</button></span>`;
+    <span class="pl-actions"><span class="pl-tag">${learned ? "✓" : ""}</span>${noteButton(song)}<button class="pl-del" title="Remove from list">✕</button></span>`;
+}
+
+function noteButton(song) {
+  if (!isTrackable(song)) return "";
+  const note = srs[song.amqSongId]?.note || "";
+  const tip = esc(note || "Add a note");
+  return `<button class="pl-note${note ? " has" : ""}" title="${tip}">✎</button>`;
 }
 
 function pageSize() {
@@ -2024,6 +2032,7 @@ function restartSampleTimerIfNeeded() {
 // Song or sample is over. A still hidden answer in guess mode is shown first, like a skipped wrong answer
 function songFinished() {
   if (loopAudio) { playCurrent(); return; }
+  if (noteSong && document.activeElement === noteBox) { noteHold = true; return; } // still typing a note
   if (advanceTimer) return; // a reveal is already counting down: let it finish
   const song = getCurrentSong();
   if (!song || !guessMode || !guessHidden) { goNext(true); return; }
@@ -2077,6 +2086,50 @@ function goPrev() {
   }
 }
 
+// Notes live in the progress entry, so Export / Import progress carries them.
+// An entry without a date does not affect Study today.
+function setNote(song, text) {
+  const id = song.amqSongId;
+  srs[id] = srs[id] || { b: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0, L: 0 };
+  if (text.trim()) srs[id].note = text;
+  else delete srs[id].note;
+  saveSrs();
+}
+
+const noteBox = document.getElementById("songNote");
+let noteSong = null; // the song the box belongs to
+
+// only shown once the answer is, so a note can't give it away
+function showNote() {
+  const song = getCurrentSong();
+  noteSong = song && !guessHidden && isTrackable(song) ? song : null;
+  noteBox.classList.toggle("hidden", !noteSong);
+  noteBox.value = noteSong ? srs[noteSong.amqSongId]?.note || "" : "";
+}
+
+noteBox.addEventListener("input", () => {
+  if (!noteSong) return;
+  setNote(noteSong, noteBox.value);
+  refreshActiveRowTag();
+});
+noteBox.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { e.preventDefault(); noteBox.blur(); } // shortcuts work again
+});
+// writing a note pauses the countdown to the next song; leaving the box starts it again
+let noteHold = false;
+noteBox.addEventListener("focus", () => {
+  if (advanceTimer) noteHold = true;
+  clearTimeout(advanceTimer);
+  advanceTimer = null;
+});
+noteBox.addEventListener("blur", () => {
+  const song = getCurrentSong();
+  if (!noteHold || !song || song !== noteSong) return;
+  advanceTimer = setTimeout(() => {
+    if (getCurrentSong() === song) { goNext(true); if (autoFocusToggle.checked) answerInput.focus(); }
+  }, revealSeconds() * 1000);
+});
+
 function applyGuessMode(hidden) {
   guessHidden = !!hidden;
   videoPlayer.classList.toggle("blurred", guessHidden);
@@ -2087,8 +2140,10 @@ function applyGuessMode(hidden) {
   updateTabTitle();
   prevBtn.disabled = studying();
   nextBtn.disabled = nextLocked();
+  learnedBtn.disabled = unlearnBtn.disabled = studying();
   updatePlaylistHighlight();
   renderStats();
+  showNote();
 }
 
 // Space / click toggles reveal <-> hide while guess mode is on
@@ -2104,33 +2159,47 @@ function refreshActiveRowTag() {
   if (song && cur) cur.innerHTML = rowInner(currentIndex, song, isMasked(currentIndex));
 }
 
+// The learned mark. L also schedules the song (see markLearned); K removes the mark, and the schedule too if the song was never studied.
+// A song with no date (d) has not been studied yet, so Study today still treats it as new.
+function setMark(song, L) {
+  const id = song.amqSongId;
+  srs[id] = srs[id] || { b: 0, c: oldStats[id]?.c || 0, w: oldStats[id]?.w || 0 };
+  srs[id].L = L;
+  delete srs[id].s;
+  saveSrs(); refreshLearnedUI();
+}
+
 function markLearned() { // "I know this"
   const song = getCurrentSong();
   if (!song) return;
   if (!isTrackable(song)) { setAnswerFeedback(UNMATCHED_NOTE, "bad"); return; }
   resolvedThisPlay = true;
-  // marked learned by hand, but still reviewed: a later miss takes the mark off
-  const isNew = !srs[song.amqSongId];
-  if (!(srs[song.amqSongId]?.b >= 3)) setStep(song.amqSongId, 3); // keep a later review date if it has one
-  if (isNew && !studying()) srs[song.amqSongId].f = 0; // free mode doesn't use up today's new songs
-  srs[song.amqSongId].L = 1;
-  delete srs[song.amqSongId].s;
-  saveSrs(); refreshLearnedUI();
+  const id = song.amqSongId, isNew = srs[id]?.d == null;
+  if (!(srs[id]?.b >= 3)) setStep(id, 3); // first review in about a week; keeps a later date
+  if (isNew) srs[id].f = 0; // doesn't use up today's new songs
+  setMark(song, 1);
 }
 
 function unmarkLearned() { // "Study again"
   const song = getCurrentSong();
   if (!song || !isTrackable(song)) return;
   resolvedThisPlay = true;
-  setStep(song.amqSongId, 0);
-  srs[song.amqSongId].L = 0;
-  delete srs[song.amqSongId].s;
-  saveSrs(); refreshLearnedUI();
+  const e = srs[song.amqSongId];
+  if (e && !e.t && !(e.c + e.w)) { // never answered in Study today: forget it, so it counts as new again
+    delete srs[song.amqSongId];
+    if (e.note) setNote(song, e.note);
+    saveSrs(); refreshLearnedUI();
+    return;
+  }
+  setMark(song, 0);
 }
 
 function resetLearned() {
   if (!confirm("Reset all study progress?")) return;
-  srs = {}; saveSrs();
+  // notes survive a progress reset
+  srs = Object.fromEntries(Object.entries(srs).filter(([, e]) => e.note)
+    .map(([id, e]) => [id, { b: 0, c: 0, w: 0, L: 0, note: e.note }]));
+  saveSrs();
   playlistDirty = true; applyFilters();
 }
 
@@ -2397,8 +2466,8 @@ playPauseBtn.addEventListener("click", () => togglePlayPause());
 });
 prevBtn.addEventListener("click", () => goPrev());
 nextBtn.addEventListener("click", () => goNext(false));
-learnedBtn.addEventListener("click", () => markLearned());
-unlearnBtn.addEventListener("click", () => unmarkLearned());
+learnedBtn.addEventListener("click", () => { if (!studying()) markLearned(); });
+unlearnBtn.addEventListener("click", () => { if (!studying()) unmarkLearned(); });
 resetLearnedBtn.addEventListener("click", () => resetLearned());
 downloadLearnedBtn.addEventListener("click", () => downloadLearnedSongs());
 downloadToLearnBtn.addEventListener("click", () => downloadToLearnSongs());
@@ -2522,6 +2591,15 @@ pageSizeSelect.addEventListener("change", () => {
 playlistEl.addEventListener("click", (e) => {
   const row = e.target.closest(".pl-row");
   if (!row) return;
+  if (e.target.closest(".pl-note")) {
+    const pos = Number(row.dataset.pos), song = songAtPosition(pos);
+    const text = prompt("Note for " + songTitle(song), srs[song.amqSongId]?.note || "");
+    if (text === null) return;
+    setNote(song, text);
+    row.innerHTML = rowInner(pos, song, isMasked(pos));
+    if (noteSong && noteSong.amqSongId === song.amqSongId) showNote();
+    return;
+  }
   if (e.target.closest(".pl-del")) {
     e.stopPropagation();
     removeSong(Number(row.dataset.pos));
@@ -2629,9 +2707,9 @@ document.addEventListener("keydown", (e) => {
   } else if (e.key === "ArrowLeft") {
     goPrev();
   } else if (e.key.toLowerCase() === "l") {
-    markLearned();
+    if (!studying()) markLearned(); // study mode: only your answers count
   } else if (e.key.toLowerCase() === "k") {
-    unmarkLearned();
+    if (!studying()) unmarkLearned();
   } else if (e.key.toLowerCase() === "p" && !e.ctrlKey && !e.metaKey && !e.altKey) {
     togglePlayPause();
   }

@@ -406,3 +406,8 @@ audio { padding: 0.75rem; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+#songNote { width: 100%; box-sizing: border-box; margin-top: 0.4rem; font: inherit; color: inherit; background: transparent; border: 1px solid rgba(128, 128, 128, 0.4); border-radius: 6px; padding: 0.4rem; resize: vertical; }
+#songNote.hidden { display: none; }
+.pl-note { background: none; border: 0; color: inherit; cursor: pointer; opacity: 0.4; }
+.pl-note.has { opacity: 1; }
