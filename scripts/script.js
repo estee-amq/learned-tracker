@@ -66,7 +66,7 @@ const autoNextToggle = document.getElementById("autoNextToggle");
 const autoSkipWrongToggle = document.getElementById("autoSkipWrongToggle");
 const revealInput = document.getElementById("revealSeconds");
 // kept between 0.5 and 5 seconds
-const revealSeconds = () => Math.min(5, Math.max(0.5, Number(revealInput.value) || 1.5));
+const revealSeconds = () => Math.min(5, Math.max(0.5, Number(revealInput.value) || 2.5));
 const autoPickToggle = document.getElementById("autoPickToggle");
 const hideTabToggle = document.getElementById("hideTabToggle");
 const autoFocusToggle = document.getElementById("autoFocusToggle");
@@ -182,7 +182,7 @@ function saveSettings() {
     autoSkipWrong: autoSkipWrongToggle.checked,
     revealSeconds: revealSeconds(),
     autoPick: autoPickToggle.checked,
-    hideTab: hideTabToggle.checked,
+    hideTab: freeHideTab ?? hideTabToggle.checked,
     autoFocus: autoFocusToggle.checked,
     fuzzy: fuzzyToggle.checked,
     rebroadcast: rebroadcastSelect.value,
@@ -328,7 +328,7 @@ const today = () => { const d = new Date(); return Math.floor((d.getTime() - d.g
 const studying = () => playModeSelect.value === "study";
 // Study today sets its own order, needs guess mode and never loops, so those switches are greyed out there
 // (the user's choices are kept for the other modes)
-let freeGuess = null; // Guess mode choice from before Study today
+let freeGuess = null, freeHideTab = null; // the choices from before Study today
 function syncStudyToggles() {
   const on = studying();
   const lock = (toggle, why, normal) => {
@@ -339,12 +339,17 @@ function syncStudyToggles() {
   lock(shuffleToggle, "Study today sets its own order", "Play the songs in random order");
   lock(guessModeToggle, "Guess mode is always on in Study today", "");
   lock(loopToggle, "Loop is off in Study today", "");
+  lock(hideTabToggle, "The tab title is always hidden in Study today", "");
   if (on) {
     if (freeGuess === null) freeGuess = guessModeToggle.checked;
     guessModeToggle.checked = true;
+    if (freeHideTab === null) freeHideTab = hideTabToggle.checked;
+    hideTabToggle.checked = true;
   } else if (freeGuess !== null) {
     guessModeToggle.checked = freeGuess;
     freeGuess = null;
+    hideTabToggle.checked = freeHideTab;
+    freeHideTab = null;
   }
 }
 function syncLearned() { learnedSet = new Set(Object.keys(srs).filter(k => srs[k].L).map(k => isNaN(k) ? k : Number(k))); }
@@ -1538,6 +1543,7 @@ function removePlaylist(i) {
 
 function setTab(i) {
   if (i === activeTab) return;
+  const media = visibleMedia(), wasPlaying = !media.paused && !media.ended;
   activeTab = i;
   searchFilter = null; // a search chip from the other playlist would not mean much here
   searchInput.value = "";
@@ -1545,6 +1551,7 @@ function setTab(i) {
   renderChip();
   playlistDirty = true;
   applyFilters();
+  if (wasPlaying) playCurrent(); // switching playlist keeps playing, or stays stopped
   renderTabs();
 }
 
@@ -1752,7 +1759,7 @@ function applyFilters() {
   currentIndex = 0;
 
   updateSongCounter();
-  loadCurrentSong(false);
+  loadCurrentSong(true); // a filter or setting change never starts playback: that waits for Play
 }
 
 function shuffleArray(arr) {
@@ -1760,12 +1767,6 @@ function shuffleArray(arr) {
     const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-}
-
-let holdPlayback = false; // set while newly loaded files are shown: wait for Play
-function applyFiltersQuietly() {
-  holdPlayback = true;
-  try { applyFilters(); } finally { holdPlayback = false; }
 }
 
 function updateSongCounter() {
@@ -1782,6 +1783,39 @@ function getCurrentSong() {
 
 // Rebuilds the playlist only when the list itself changed, otherwise just moves the highlight
 let playlistDirty = true;
+
+function setMedia(song) {
+  const url = buildMediaUrl(song);
+  const isAudio = url && url.toLowerCase().endsWith(".mp3");
+  const [on, off] = isAudio ? [audioPlayer, videoPlayer] : [videoPlayer, audioPlayer];
+  on.src = url || "";
+  on.classList.remove("hidden");
+  off.classList.add("hidden");
+  off.src = "";
+}
+
+function renderTitles(song) {
+  const en = song.animeENName || "";
+  const jp = song.animeJPName || "";
+  const [first, second] = titlePref.value === "English" ? [en, jp] : [jp, en];
+  titleLine1.textContent = first || second;
+  titleLine2.textContent = first && second !== first ? second : "";
+}
+
+function setTabTitle(song) {
+  tabTitle = `${titleLine1.textContent} • ${song.songName} • ${songArtistEl.textContent}`;
+}
+
+// Server / quality: swap the file, keeping the position and whether it was playing
+function reloadMedia() {
+  const song = getCurrentSong();
+  if (!song) return;
+  const old = visibleMedia(), time = old.currentTime, playing = !old.paused && !old.ended;
+  setMedia(song);
+  const media = visibleMedia();
+  if (time) media.addEventListener("loadedmetadata", () => { media.currentTime = time; }, { once: true });
+  if (playing) media.play().catch(() => {});
+}
 
 function loadCurrentSong(initial = false) {
   clearSampleTimer();
@@ -1824,34 +1858,9 @@ function loadCurrentSong(initial = false) {
     return;
   }
 
-  const url = buildMediaUrl(song);
-  const isAudio = url && url.toLowerCase().endsWith(".mp3");
+  setMedia(song);
 
-  if (isAudio) {
-    audioPlayer.src = url;
-    audioPlayer.classList.remove("hidden");
-    videoPlayer.classList.add("hidden");
-    videoPlayer.src = "";
-  } else {
-    videoPlayer.src = url || "";
-    videoPlayer.classList.remove("hidden");
-    audioPlayer.classList.add("hidden");
-    audioPlayer.src = "";
-  }
-
-  const en = song.animeENName || "";
-  const jp = song.animeJPName || "";
-  let line1 = "";
-  let line2 = "";
-  if (titlePref.value === "English") {
-    line1 = en || jp;
-    line2 = (jp && jp !== en) ? jp : "";
-  } else {
-    line1 = jp || en;
-    line2 = (en && en !== jp) ? en : "";
-  }
-  titleLine1.textContent = line1;
-  titleLine2.textContent = line2;
+  renderTitles(song);
   renderOtherAnswers();
 
   songNameEl.textContent = song.songName || "";
@@ -1873,7 +1882,7 @@ function loadCurrentSong(initial = false) {
   genresRow.classList.toggle("hidden", !genresText);
   tagsRow.classList.toggle("hidden", !tagsText);
 
-  tabTitle = `${line1} • ${song.songName} • ${songArtistEl.textContent}`;
+  setTabTitle(song);
 
   const isLearned = learnedSet.has(song.amqSongId);
   learnedBadge.textContent = badgeText(song);
@@ -1892,7 +1901,7 @@ function loadCurrentSong(initial = false) {
     updatePlaylistHighlight();
   }
 
-  if (!initial && autoplay && !holdPlayback) {
+  if (!initial && autoplay) {
     playCurrent();
   }
 }
@@ -2348,7 +2357,7 @@ async function loadSongFiles(files) {
   updateRemovedInfo();
   clearSearch();
   playlistDirty = true;
-  applyFiltersQuietly();
+  applyFilters();
 }
 fileInput.addEventListener("change", (e) => {
   const files = Array.from(e.target.files || []);
@@ -2356,8 +2365,6 @@ fileInput.addEventListener("change", (e) => {
 });
 
 [
-  serverSelect, qualitySelect, titlePref, autoplayToggle, loopToggle,
-  randomSampleToggle, sampleDurationInput, guessModeToggle, shuffleToggle,
   ignoreMissingToggle, rebroadcastSelect, dubSelect,
   playModeSelect
 ].forEach(el => {
@@ -2374,12 +2381,48 @@ sampleModeRadios.forEach(r => {
   });
 });
 
+// These leave the current song alone
+[serverSelect, qualitySelect].forEach(el => el.addEventListener("change", () => { saveSettings(); reloadMedia(); }));
+titlePref.addEventListener("change", () => {
+  saveSettings();
+  const song = getCurrentSong();
+  if (song) {
+    renderTitles(song);
+    setTabTitle(song);
+    updateTabTitle();
+    renderOtherAnswers();
+  }
+  renderPlaylist(false, true);
+});
+[loopToggle, randomSampleToggle, sampleDurationInput].forEach(el => el.addEventListener("change", () => {
+  saveSettings();
+  loopAudio = loopToggle.checked && !studying();
+  randomSampleEnabled = randomSampleToggle.checked;
+}));
+guessModeToggle.addEventListener("change", () => {
+  saveSettings();
+  guessMode = guessModeToggle.checked;
+  if (getCurrentSong()) applyGuessMode(guessMode);
+  renderPlaylist(false, true);
+});
+
+// Shuffle keeps Autoplay: the reordered queue starts playing right away when it is on
+shuffleToggle.addEventListener("change", () => {
+  saveSettings();
+  playlistDirty = true;
+  applyFilters();
+  if (autoplay) playCurrent();
+});
+
 newOrderSelect.addEventListener("change", () => {
   try { localStorage.setItem("amqNewOrder", newOrderSelect.value); } catch (e) {}
   playlistDirty = true; applyFilters();
 });
 newPerDayInput.addEventListener("change", () => { saveSettings(); playlistDirty = true; applyFilters(); });
-playModeSelect.addEventListener("change", () => {
+// Autoplay only changes what happens from the next song on: flipping it never starts or restarts one
+autoplayToggle.addEventListener("change", () => {
+  autoplay = autoplayToggle.checked;
+  saveSettings();
 });
 [autoNextToggle, autoSkipWrongToggle, autoPickToggle, autoFocusToggle].forEach(el => el.addEventListener("change", saveSettings));
 revealInput.addEventListener("change", () => { revealInput.value = revealSeconds(); saveSettings(); });
@@ -2420,7 +2463,7 @@ async function loadDbFiles(files) {
   rebuildAnswerIndex();
   rebuildFacets();
   renderOtherAnswers();
-  if (idsChanged) { playlistDirty = true; applyFiltersQuietly(); }
+  if (idsChanged) { playlistDirty = true; applyFilters(); }
 }
 dbFileInput.addEventListener("change", (e) => {
   const files = Array.from(e.target.files || []);
