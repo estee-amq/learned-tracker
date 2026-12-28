@@ -395,8 +395,11 @@ function recordResult(song, ok) {
   resolvedThisPlay = true;
   const id = song.amqSongId, e = srs[id]?.d != null ? srs[id] : undefined; // a mark alone is not a schedule
   const last = playStamped ? prevHeard : heard[id];
+  // Only the first answer of the day counts in the guess rate: replays after a miss just drive the schedule
+  const first = srs[id]?.t !== today();
   const weekGap = last != null && today() - last >= 7;
-  const r = ((srs[id]?.r || "") + (ok ? "1" : "0")).slice(-RECENT);
+  const prevR = srs[id]?.r || "";
+  const r = first ? (prevR + (ok ? "1" : "0")).slice(-RECENT) : prevR;
   // x = the highest step reached before a miss, so relearning doesn't start over from the bottom
   const x = Math.max(srs[id]?.x || 0, ok ? 0 : e?.b || 0);
   if (!ok) {
@@ -405,7 +408,7 @@ function recordResult(song, ok) {
     if (slip) srs[id].s = 1;
     else { srs[id].L = 0; delete srs[id].s; }
     delete srs[id].p;
-    srs[id].w++;
+    if (first) srs[id].w++;
     srs[id].r = r;
     if (x) srs[id].x = x;
     if (studying()) { // ask again a few songs later
@@ -425,7 +428,7 @@ function recordResult(song, ok) {
       setStep(id, Math.min(Math.max(e.b + 1, back), GAPS.length - 1));
       if (e.b > 0) delete srs[id].x;
     }
-    srs[id].c++;
+    if (first) srs[id].c++;
     srs[id].r = r;
     // Right on the very first answer, and not heard in the past week: learned, but provisional until the next review
     if (!e && srs[id].c + srs[id].w === 1 && (last == null || weekGap)) { srs[id].L = 1; srs[id].p = 1; }
