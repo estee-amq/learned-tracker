@@ -47,7 +47,6 @@ let songSource = new Map(); // song object -> index in sources
 let activeTab = -1;         // -1 = every loaded file combined
 let resolvedThisPlay = false; // only the first result of a song play counts in the stats
 let playStamped = false;      // "last played" is stamped once per song play
-let prevPlayedTs = 0;         // the last play BEFORE the current one, which is what the stats line shows
 
 const fileInput = document.getElementById("fileInput");
 const serverSelect = document.getElementById("serverSelect");
@@ -178,7 +177,7 @@ function saveSettings() {
     randomSample: randomSampleToggle.checked,
     sampleDuration: Number(sampleDurationInput.value) || 20,
     sampleMode: Array.from(sampleModeRadios).find(r => r.checked)?.value || "off",
-    guessMode: guessModeToggle.checked,
+    guessMode: freeGuess ?? guessModeToggle.checked,
     shuffle: shuffleToggle.checked,
     ignoreMissing: ignoreMissingToggle.checked,
     autoNext: autoNextToggle.checked,
@@ -238,20 +237,9 @@ function loadSettings() {
     if (s.playMode) playModeSelect.value = s.playMode;
     if (typeof s.minDiff === "number") minDiffInput.value = s.minDiff;
     if (typeof s.maxDiff === "number") maxDiffInput.value = s.maxDiff;
-    if (Array.isArray(s.songTypes)) {
-      songTypeOn = new Set(s.songTypes.filter(c => SONG_TYPE_NAMES.includes(c)));
-    } else { // saved with the old checkboxes
-      songTypeOn = new Set();
-      if (s.typeOpening !== false) songTypeOn.add("Opening");
-      if (s.typeEnding !== false) songTypeOn.add("Ending");
-      if (s.typeInsert !== false) songTypeOn.add("Insert");
-    }
+    if (Array.isArray(s.songTypes)) songTypeOn = new Set(s.songTypes.filter(c => SONG_TYPE_NAMES.includes(c)));
     if (Array.isArray(s.categories)) categoryOn = new Set(s.categories.filter(c => CATEGORY_NAMES.includes(c)));
-    if (Array.isArray(s.animeTypes)) {
-      animeTypeOn = new Set(s.animeTypes.filter(c => ANIME_TYPE_NAMES.includes(c)));
-      // saved before "Other" existed with all five types on: everything was shown, so Other stays on too
-      if (ANIME_TYPE_KNOWN.every(n => animeTypeOn.has(n))) animeTypeOn.add("Other");
-    }
+    if (Array.isArray(s.animeTypes)) animeTypeOn = new Set(s.animeTypes.filter(c => ANIME_TYPE_NAMES.includes(c)));
     if (s.genreMode) genreMode.value = s.genreMode;
     if (s.tagMode) tagMode.value = s.tagMode;
     if (s.pageSize) pageSizeSelect.value = s.pageSize;
@@ -333,11 +321,26 @@ const NOTE_MAX = 100; // notes are quick memos
 let srs = {};
 const today = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 60000) / 864e5); };
 const studying = () => playModeSelect.value === "study";
-// Study today sets its own order, so Shuffle is greyed out there (its setting is kept for the other modes)
-function syncShuffleToggle() {
-  shuffleToggle.disabled = studying();
-  shuffleToggle.parentElement.style.opacity = studying() ? 0.45 : "";
-  shuffleToggle.parentElement.title = studying() ? "Study today sets its own order" : "Play the songs in random order";
+// Study today sets its own order, needs guess mode and never loops, so those switches are greyed out there
+// (the user's choices are kept for the other modes)
+let freeGuess = null; // Guess mode choice from before Study today
+function syncStudyToggles() {
+  const on = studying();
+  const lock = (toggle, why, normal) => {
+    toggle.disabled = on;
+    toggle.parentElement.style.opacity = on ? 0.45 : "";
+    toggle.parentElement.title = on ? why : normal;
+  };
+  lock(shuffleToggle, "Study today sets its own order", "Play the songs in random order");
+  lock(guessModeToggle, "Guess mode is always on in Study today", "");
+  lock(loopToggle, "Loop is off in Study today", "");
+  if (on) {
+    if (freeGuess === null) freeGuess = guessModeToggle.checked;
+    guessModeToggle.checked = true;
+  } else if (freeGuess !== null) {
+    guessModeToggle.checked = freeGuess;
+    freeGuess = null;
+  }
 }
 function syncLearned() { learnedSet = new Set(Object.keys(srs).filter(k => srs[k].L).map(k => isNaN(k) ? k : Number(k))); }
 function saveSrs() { try { localStorage.setItem(LS_KEY_SRS, JSON.stringify(srs)); } catch (e) {} syncLearned(); }
@@ -411,11 +414,10 @@ function recordResult(song, ok) {
     if (first) srs[id].w++;
     srs[id].r = r;
     if (x) srs[id].x = x;
-    if (studying()) { // ask again a few songs later
-      playedOrder.splice(Math.min(currentIndex + 7, playedOrder.length), 0, playedOrder[currentIndex]);
-      playlistDirty = true;
-      updateSongCounter();
-    }
+    // ask again a few songs later
+    playedOrder.splice(Math.min(currentIndex + 7, playedOrder.length), 0, playedOrder[currentIndex]);
+    playlistDirty = true;
+    updateSongCounter();
   } else {
     const retry = !!e?.s && e.b === 0; // right after a slip: check again in 3 days
     if (e?.s && e.b > 0 && e.d <= today()) delete e.s; // passed that check: slip forgiven
@@ -491,7 +493,7 @@ function renderStats() {
   if (e?.r?.length >= 4 && [...e.r].filter(x => x === "1").length / e.r.length < 0.5) statsLine.append(". Troublesome: give it extra work");
   updateLastSeen();
 }
-// Today's session: due reviews (shuffled), then new songs in the chosen order, spread across anime.
+// Today's session: due reviews (shuffled), then new songs in the chosen order.
 // New songs are paused while the review backlog is more than four days' worth of them.
 function buildSession(list) {
   const t = today();
@@ -506,18 +508,7 @@ function buildSession(list) {
   if (order === "random") shuffleArray(unseen);
   else if (order === "hard") unseen.sort((a, b) => (a.songDifficulty ?? 101) - (b.songDifficulty ?? 101)); // no value goes last
   else unseen.sort((a, b) => (b.songDifficulty || 0) - (a.songDifficulty || 0));
-  // One new song per anime per day, so one answer doesn't give away the next. Songs from an anime already
-  // seen today only fill the places that no other anime can.
-  const animeKey = x => x.annId ?? "song:" + x.amqSongId;
-  const taken = new Set(tracked.filter(x => srs[x.amqSongId]?.f === t || srs[x.amqSongId]?.d <= t).map(animeKey));
-  const fresh = [], spare = [];
-  for (const x of unseen) {
-    if (fresh.length >= room) break;
-    const key = animeKey(x);
-    if (taken.has(key)) spare.push(x);
-    else { taken.add(key); fresh.push(x); }
-  }
-  fresh.push(...spare.slice(0, room - fresh.length));
+  const fresh = unseen.slice(0, room);
   document.getElementById("sessionInfo").textContent =
     `Today: ${due.length} reviews, ${fresh.length} new songs.` + (due.length + fresh.length ? "" : " You're done for today.");
   return due.concat(fresh);
@@ -1616,7 +1607,7 @@ function removeSong(pos) {
   const wasPlaying = wasCurrent && !media.paused;
 
   filteredSongs.splice(fi, 1);
-  // drop every queue entry of this song (smart shuffle can hold several) and shift the others
+  // drop every queue entry of this song (a missed song is queued again) and shift the others
   const kept = [];
   let removedBefore = 0;
   for (let i = 0; i < playedOrder.length; i++) {
@@ -1709,12 +1700,11 @@ function jumpTo(pos) {
 
 function applyFilters() {
   ignoreMissing = ignoreMissingToggle.checked;
-  syncShuffleToggle();
+  syncStudyToggles();
   shuffleEnabled = shuffleToggle.checked;
   autoplay = autoplayToggle.checked;
-  loopAudio = loopToggle.checked;
+  loopAudio = loopToggle.checked && !studying();
   randomSampleEnabled = randomSampleToggle.checked;
-  if (studying()) guessModeToggle.checked = true; // progress needs guess mode
   guessMode = guessModeToggle.checked;
 
   let minDiff = Number(minDiffInput.value);
@@ -2824,11 +2814,11 @@ async function setupFolder(key, load) {
 
 // --- INIT ---
 loadSettings();
-syncShuffleToggle();
+syncStudyToggles();
 applyVideoSize();
 applySuggestionSize();
 loadSrs();
-try { newPerDayInput.value = localStorage.getItem("amqNewPerDay") || 25; } catch (e) {}
+try { newPerDayInput.value = localStorage.getItem("amqNewPerDay") || 20; } catch (e) {}
 try { newOrderSelect.value = localStorage.getItem("amqNewOrder") || "easy"; } catch (e) {}
 loadVolumeState();
 renderCategoryBox();
