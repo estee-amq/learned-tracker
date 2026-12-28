@@ -27,7 +27,7 @@ let ansTimer = null;
 let advanceTimer = null;
 let tabTitle = "";
 let answerNames = new Map(); // amqSongId -> display names of every possible answer
-let dbSongs = [];            // optional main database (names only), used for answers, never for the playlist
+let dbSongs = [];            // optional main database (names, genres, tags), for answers and filter lists, never played
 let fieldCache = new WeakMap(); // rebuilt with the answer index, since the alternative names come from it
 const LS_KEY_SETTINGS = "amqPlayerSettings";
 const LS_KEY_VOLUME = "amqPlayerVolume";
@@ -142,13 +142,11 @@ const dbInfo = document.getElementById("dbInfo");
 const dbClearBtn = document.getElementById("dbClear");
 const playlistTabs = document.getElementById("playlistTabs");
 const diffReset = document.getElementById("diffReset");
-const diffInfo = document.getElementById("diffInfo");
 const seasonMinS = document.getElementById("seasonMinS");
 const seasonMinY = document.getElementById("seasonMinY");
 const seasonMaxS = document.getElementById("seasonMaxS");
 const seasonMaxY = document.getElementById("seasonMaxY");
 const seasonReset = document.getElementById("seasonReset");
-const seasonInfo = document.getElementById("seasonInfo");
 const categoryBox = document.getElementById("categoryBox");
 const animeTypeBox = document.getElementById("animeTypeBox");
 const genreBox = document.getElementById("genreBox");
@@ -197,7 +195,11 @@ function saveSettings() {
     animeTypes: Array.from(animeTypeOn),
     genreMode: genreMode.value,
     tagMode: tagMode.value,
+    genres: [...genreState],
+    tags: [...tagState],
     pageSize: pageSizeSelect.value,
+    seasonLo: seasonLo() > SEASON_MIN ? seasonLo() : null,
+    seasonHi: seasonHi() < SEASON_MAX ? seasonHi() : null,
     theme: document.body.classList.contains("light") ? "light" : "dark"
   };
   localStorage.setItem(LS_KEY_SETTINGS, JSON.stringify(settings));
@@ -242,7 +244,10 @@ function loadSettings() {
     if (Array.isArray(s.animeTypes)) animeTypeOn = new Set(s.animeTypes.filter(c => ANIME_TYPE_NAMES.includes(c)));
     if (s.genreMode) genreMode.value = s.genreMode;
     if (s.tagMode) tagMode.value = s.tagMode;
+    if (Array.isArray(s.genres)) s.genres.forEach(([k, v]) => genreState.set(k, v));
+    if (Array.isArray(s.tags)) s.tags.forEach(([k, v]) => tagState.set(k, v));
     if (s.pageSize) pageSizeSelect.value = s.pageSize;
+    setSeasonRange(s.seasonLo, s.seasonHi);
     if (s.theme === "light") {
       document.body.classList.remove("dark");
       document.body.classList.add("light");
@@ -1282,14 +1287,6 @@ function renderPage() {
 }
 
 // --- DIFFICULTY RANGE (0-100) ---
-function updateDiffInfo() {
-  const lo = Number(minDiffInput.value);
-  const hi = Number(maxDiffInput.value);
-  diffInfo.textContent = (lo > 0 || hi < 100)
-    ? `Playing difficulty ${lo} to ${hi} (songs without a difficulty count as 0)`
-    : "Full range: 0 – 100";
-}
-
 // Empty or out-of-range values are fixed, and if Min ends up above Max the two swap
 function onDiffChange() {
   let lo = parseFloat(minDiffInput.value);
@@ -1301,7 +1298,6 @@ function onDiffChange() {
   if (lo > hi) [lo, hi] = [hi, lo];
   minDiffInput.value = String(lo);
   maxDiffInput.value = String(hi);
-  updateDiffInfo();
   saveSettings();
   playlistDirty = true;
   applyFilters();
@@ -1309,7 +1305,9 @@ function onDiffChange() {
 
 // --- SEASON RANGE (animeVintage like "Spring 1999") ---
 const SEASON_NAMES = ["Winter", "Spring", "Summer", "Fall"];
-let seasonBounds = { min: null, max: null }; // earliest / latest vintage found in the loaded files (year * 4 + season)
+// Fixed bounds, as year * 4 + season: Winter 1924 up to Fall of the current year
+const SEASON_MIN = 1924 * 4;
+const SEASON_MAX = new Date().getFullYear() * 4 + 3;
 
 function parseVintage(v) {
   if (typeof v !== "string") return null;
@@ -1326,10 +1324,9 @@ function seasonHi() { return Number(seasonMaxY.value) * 4 + Number(seasonMaxS.va
 function setSeasonLo(v) { seasonMinS.value = String(v % 4); seasonMinY.value = String(Math.floor(v / 4)); }
 function setSeasonHi(v) { seasonMaxS.value = String(v % 4); seasonMaxY.value = String(Math.floor(v / 4)); }
 
-// the filter only acts when the chosen range is narrower than what the files contain
+// the filter only acts when the chosen range is narrower than the full one
 function seasonActive() {
-  if (seasonBounds.min === null) return false;
-  return seasonLo() > seasonBounds.min || seasonHi() < seasonBounds.max;
+  return seasonLo() > SEASON_MIN || seasonHi() < SEASON_MAX;
 }
 
 function passesSeason(song) {
@@ -1338,40 +1335,18 @@ function passesSeason(song) {
   return v !== null && v >= seasonLo() && v <= seasonHi();
 }
 
-function updateSeasonInfo() {
-  if (seasonBounds.min === null) { seasonInfo.textContent = "No season data in the loaded files."; return; }
-  const full = `${vintageLabel(seasonBounds.min)} – ${vintageLabel(seasonBounds.max)}`;
-  seasonInfo.textContent = seasonActive()
-    ? `Playing ${vintageLabel(seasonLo())} to ${vintageLabel(seasonHi())} (files: ${full}). Songs without a season are left out.`
-    : `Full range: ${full}`;
-}
-
-// Read the earliest and latest season from the loaded files and reset the range to all of it
-function rebuildSeasonRange() {
-  let mn = null, mx = null;
-  allSongs.forEach(song => {
-    const v = parseVintage(song.animeVintage);
-    if (v === null) return;
-    if (mn === null || v < mn) mn = v;
-    if (mx === null || v > mx) mx = v;
-  });
-  seasonBounds = { min: mn, max: mx };
-  if (mn === null) {
-    [seasonMinY, seasonMaxY].forEach(el => { el.value = ""; el.removeAttribute("min"); el.removeAttribute("max"); });
-  } else {
-    [seasonMinY, seasonMaxY].forEach(el => { el.min = Math.floor(mn / 4); el.max = Math.floor(mx / 4); });
-    setSeasonLo(mn);
-    setSeasonHi(mx);
-  }
-  updateSeasonInfo();
+// Set both ends; a missing value means that end is open
+function setSeasonRange(lo, hi) {
+  [seasonMinY, seasonMaxY].forEach(el => { el.min = 1924; el.max = Math.floor(SEASON_MAX / 4); });
+  setSeasonLo(lo ?? SEASON_MIN);
+  setSeasonHi(hi ?? SEASON_MAX);
 }
 
 // which = the end the user just edited. Different years the wrong way round: the two ends swap.
 // Same year but the seasons the wrong way round: both ends become the value just picked.
 function onSeasonChange(which) {
-  if (seasonBounds.min === null) return;
-  const yMin = Math.floor(seasonBounds.min / 4);
-  const yMax = Math.floor(seasonBounds.max / 4);
+  const yMin = Math.floor(SEASON_MIN / 4);
+  const yMax = Math.floor(SEASON_MAX / 4);
   [seasonMinY, seasonMaxY].forEach(el => {
     let y = Math.round(Number(el.value));
     if (!isFinite(y) || el.value === "") y = el === seasonMinY ? yMin : yMax;
@@ -1389,7 +1364,7 @@ function onSeasonChange(which) {
       setSeasonHi(picked);
     }
   }
-  updateSeasonInfo();
+  saveSettings();
   playlistDirty = true;
   applyFilters();
 }
@@ -1457,16 +1432,19 @@ const FACETS = {
 
 function collectFacet(field) {
   const m = new Map();
-  allSongs.forEach(song => {
-    const arr = song[field];
+  // the lists cover the playlist and the main database; counts are playlist songs only
+  const add = (song, n) => {
+    const arr = song?.[field];
     if (!Array.isArray(arr)) return;
     const seen = new Set();
     arr.forEach(v => {
       if (typeof v !== "string" || !v.trim() || seen.has(v)) return;
       seen.add(v);
-      m.set(v, (m.get(v) || 0) + 1);
+      m.set(v, (m.get(v) || 0) + n);
     });
-  });
+  };
+  allSongs.forEach(song => add(song, 1));
+  dbSongs.forEach(song => add(song, 0));
   return Array.from(m, ([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -1479,23 +1457,23 @@ function renderFacetBox(kind) {
   else if (!list.length) f.box.innerHTML = `<span class="small">No match.</span>`;
   else f.box.innerHTML = list.map(x => {
     const st = f.state.get(x.name);
-    return `<button class="tgl${st ? " " + st : ""}" data-v="${esc(x.name)}" title="${x.count} song${x.count > 1 ? "s" : ""}">${esc(x.name)}</button>`;
+    return `<button class="tgl${st ? " " + st : ""}" data-v="${esc(x.name)}" title="${x.count} song${x.count !== 1 ? "s" : ""}">${esc(x.name)}</button>`;
   }).join("");
   f.reset.disabled = !f.state.size;
 }
 
-// Read the genres and tags from the loaded files; prune = forget selections that no longer exist
-function rebuildFacets(prune) {
-  facetLists.genre = collectFacet("genres");
-  facetLists.tag = collectFacet("tags");
-  if (prune) {
-    Object.keys(FACETS).forEach(kind => {
+// Read the genres and tags from the loaded files and database. Once songs are loaded, choices neither has
+// are forgotten; with nothing loaded yet (page just opened), the remembered ones are kept.
+function rebuildFacets() {
+  Object.keys(FACETS).forEach(kind => {
+    facetLists[kind] = collectFacet(FACETS[kind].field);
+    if (allSongs.length) {
       const names = new Set(facetLists[kind].map(x => x.name));
-      Array.from(FACETS[kind].state.keys()).forEach(k => { if (!names.has(k)) FACETS[kind].state.delete(k); });
-    });
-  }
-  renderFacetBox("genre");
-  renderFacetBox("tag");
+      [...FACETS[kind].state.keys()].forEach(k => { if (!names.has(k)) FACETS[kind].state.delete(k); });
+    }
+    renderFacetBox(kind);
+  });
+  if (allSongs.length) saveSettings();
 }
 
 function facetClick(kind, e) {
@@ -1509,6 +1487,7 @@ function facetClick(kind, e) {
   else f.state.delete(v);
   b.className = "tgl" + (f.state.get(v) ? " " + f.state.get(v) : "");
   f.reset.disabled = !f.state.size;
+  saveSettings();
   playlistDirty = true;
   applyFilters();
 }
@@ -1516,6 +1495,7 @@ function facetClick(kind, e) {
 function facetReset(kind) {
   FACETS[kind].state.clear();
   renderFacetBox(kind);
+  saveSettings();
   playlistDirty = true;
   applyFilters();
 }
@@ -1551,8 +1531,7 @@ function removePlaylist(i) {
   if (activeTab === i) activeTab = -1;
   clearSearch();
   rebuildAnswerIndex();
-  rebuildFacets(true);
-  rebuildSeasonRange();
+  rebuildFacets();
   updateRemovedInfo();
   playlistDirty = true;
   applyFilters();
@@ -2365,11 +2344,8 @@ async function loadSongFiles(files) {
   songSource = newMap;
   activeTab = -1;
   removedStack = [];
-  genreState.clear(); // a new load starts with nothing toggled
-  tagState.clear();
   rebuildAnswerIndex();
-  rebuildFacets(true);
-  rebuildSeasonRange();
+  rebuildFacets();
   updateRemovedInfo();
   clearSearch();
   playlistDirty = true;
@@ -2420,7 +2396,7 @@ function updateDbInfo(msg) {
   }
   const ids = new Set();
   dbSongs.forEach(x => { if (x.amqSongId != null) ids.add(x.amqSongId); });
-  dbInfo.textContent = `Loaded ${dbSongs.length} entries (${ids.size} songs). Used for answers only, the playlist is unchanged.`;
+  dbInfo.textContent = `Loaded ${dbSongs.length} entries (${ids.size} songs). Used for answers and genre/tag lists, the playlist is unchanged.`;
   dbClearBtn.classList.remove("hidden");
 }
 
@@ -2432,7 +2408,7 @@ async function loadDbFiles(files) {
       const list = toSongList(JSON.parse(await f.text()));
       if (list) {
         list.forEach(x => {
-          if (x) loaded.push({ amqSongId: x.amqSongId, annSongId: x.annSongId, animeENName: x.animeENName, animeJPName: x.animeJPName, animeAltName: x.animeAltName });
+          if (x) loaded.push({ amqSongId: x.amqSongId, annSongId: x.annSongId, animeENName: x.animeENName, animeJPName: x.animeJPName, animeAltName: x.animeAltName, genres: x.genres, tags: x.tags });
         });
       }
     } catch (err) {
@@ -2443,6 +2419,7 @@ async function loadDbFiles(files) {
   updateDbInfo("No valid song list found in the selected file(s).");
   const idsChanged = resolveExportIds(); // export songs can now be matched
   rebuildAnswerIndex();
+  rebuildFacets();
   renderOtherAnswers();
   if (idsChanged) { playlistDirty = true; applyFiltersQuietly(); }
 }
@@ -2455,10 +2432,12 @@ dbClearBtn.addEventListener("click", () => {
   dbSongs = [];
   dbFileInput.value = "";
   updateDbInfo();
-  const idsChanged = resolveExportIds();
+  resolveExportIds();
   rebuildAnswerIndex();
+  rebuildFacets(); // choices only the database had are dropped
   renderOtherAnswers();
-  if (idsChanged) { playlistDirty = true; applyFilters(); }
+  playlistDirty = true;
+  applyFilters();
 });
 playPauseBtn.addEventListener("click", () => togglePlayPause());
 ["play", "pause", "ended", "emptied"].forEach(ev => {
@@ -2561,7 +2540,8 @@ diffReset.addEventListener("click", () => {
 [seasonMinS, seasonMinY].forEach(el => el.addEventListener("change", () => onSeasonChange("min")));
 [seasonMaxS, seasonMaxY].forEach(el => el.addEventListener("change", () => onSeasonChange("max")));
 seasonReset.addEventListener("click", () => {
-  rebuildSeasonRange();
+  setSeasonRange();
+  saveSettings();
   playlistDirty = true;
   applyFilters();
 });
@@ -2813,6 +2793,7 @@ async function setupFolder(key, load) {
 }
 
 // --- INIT ---
+setSeasonRange();
 loadSettings();
 syncStudyToggles();
 applyVideoSize();
@@ -2824,8 +2805,7 @@ loadVolumeState();
 renderCategoryBox();
 renderAnimeTypeBox();
 renderSongTypeBox();
-rebuildFacets(false);
-updateDiffInfo();
+rebuildFacets();
 applyFilters();
 // database first, so exported results can be matched when the playlists load
 setupFolder("db", loadDbFiles).then(() => setupFolder("songs", loadSongFiles));
