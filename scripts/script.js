@@ -1318,7 +1318,6 @@ function parseVintage(v) {
   return Number(m[2]) * 4 + idx;
 }
 
-function vintageLabel(v) { return SEASON_NAMES[v % 4] + " " + Math.floor(v / 4); }
 function seasonLo() { return Number(seasonMinY.value) * 4 + Number(seasonMinS.value); }
 function seasonHi() { return Number(seasonMaxY.value) * 4 + Number(seasonMaxS.value); }
 function setSeasonLo(v) { seasonMinS.value = String(v % 4); seasonMinY.value = String(Math.floor(v / 4)); }
@@ -2396,7 +2395,7 @@ function updateDbInfo(msg) {
   }
   const ids = new Set();
   dbSongs.forEach(x => { if (x.amqSongId != null) ids.add(x.amqSongId); });
-  dbInfo.textContent = `Loaded ${dbSongs.length} entries (${ids.size} songs). Used for answers and genre/tag lists, the playlist is unchanged.`;
+  dbInfo.textContent = `Loaded ${dbSongs.length} entries (${ids.size} songs). Used for answers only, the playlist is unchanged.`;
   dbClearBtn.classList.remove("hidden");
 }
 
