@@ -342,18 +342,20 @@ function syncShuffleToggle() {
 function syncLearned() { learnedSet = new Set(Object.keys(srs).filter(k => srs[k].L).map(k => isNaN(k) ? k : Number(k))); }
 function saveSrs() { try { localStorage.setItem(LS_KEY_SRS, JSON.stringify(srs)); } catch (e) {} syncLearned(); }
 // Days until the next review: the step's gap, shorter or longer depending on the guess rate
-function gapFor(b, c, w) {
-  const tries = c + w;
+// r = the last answers, oldest first ("1" right, "0" wrong), so early mistakes stop counting against a song
+const RECENT = 5;
+function gapFor(b, r = "") {
+  const tries = r.length;
   let factor = 1;
   if (tries >= 4) { // too few answers say little
-    const rate = c / tries;
+    const rate = [...r].filter(x => x === "1").length / tries;
     factor = rate < 0.5 ? 0.5 : rate < 0.75 ? 0.75 : rate < 0.9 ? 1 : 1.3;
   }
   return b ? Math.max(1, Math.round(GAPS[b] * factor)) : 0;
 }
 function setStep(id, b) {
   const old = srs[id] || { f: today(), L: 0, c: 0, w: 0 };
-  srs[id] = { ...old, f: old.f ?? today(), b, d: today() + gapFor(b, old.c, old.w) };
+  srs[id] = { ...old, f: old.f ?? today(), b, d: today() + gapFor(b, old.r) };
 }
 // Last day each song was heard, so "learned" can require a week without it
 const LS_KEY_HEARD = "amqPlayerHeard";
@@ -394,6 +396,9 @@ function recordResult(song, ok) {
   const id = song.amqSongId, e = srs[id]?.d != null ? srs[id] : undefined; // a mark alone is not a schedule
   const last = playStamped ? prevHeard : heard[id];
   const weekGap = last != null && today() - last >= 7;
+  const r = ((srs[id]?.r || "") + (ok ? "1" : "0")).slice(-RECENT);
+  // x = the highest step reached before a miss, so relearning doesn't start over from the bottom
+  const x = Math.max(srs[id]?.x || 0, ok ? 0 : e?.b || 0);
   if (!ok) {
     const slip = !!srs[id]?.L && !srs[id].s && !srs[id].p; // first miss on a learned song: it stays learned for now (not a provisional one)
     setStep(id, 0);
@@ -401,6 +406,8 @@ function recordResult(song, ok) {
     else { srs[id].L = 0; delete srs[id].s; }
     delete srs[id].p;
     srs[id].w++;
+    srs[id].r = r;
+    if (x) srs[id].x = x;
     if (studying()) { // ask again a few songs later
       playedOrder.splice(Math.min(currentIndex + 7, playedOrder.length), 0, playedOrder[currentIndex]);
       playlistDirty = true;
@@ -412,12 +419,18 @@ function recordResult(song, ok) {
     const rescheduled = !retry && (!e || e.d <= today());
     if (retry) Object.assign(srs[id], { b: 2, d: today() + 3 });
     else if (!e) setStep(id, 4);                               // right on first sight: already known, check in about two weeks
-    else if (e.d <= today()) setStep(id, Math.min(e.b + 1, GAPS.length - 1)); // only due songs move up
+    else if (e.d <= today()) { // only due songs move up
+      // passing a delayed check after a miss: back to 3 steps under where it was (not on the same-day retry, step 0)
+      const back = e.b > 0 && e.x ? e.x - 3 : 0;
+      setStep(id, Math.min(Math.max(e.b + 1, back), GAPS.length - 1));
+      if (e.b > 0) delete srs[id].x;
+    }
     srs[id].c++;
+    srs[id].r = r;
     // Right on the very first answer, and not heard in the past week: learned, but provisional until the next review
     if (!e && srs[id].c + srs[id].w === 1 && (last == null || weekGap)) { srs[id].L = 1; srs[id].p = 1; }
     else if (e?.d <= today() || weekGap) delete srs[id].p; // confirmed
-    if (rescheduled) srs[id].d = today() + gapFor(srs[id].b, srs[id].c, srs[id].w); // count this answer too
+    if (rescheduled) srs[id].d = today() + gapFor(srs[id].b, r); // count this answer too
     if (weekGap) srs[id].L = 1;
   }
   srs[song.amqSongId].t = today(); // studied today, for the export
@@ -472,7 +485,7 @@ function renderStats() {
     text = `${e.c}/${tries} (${rate}%), ${text.toLowerCase()}`;
   }
   statsLine.append(text + ", ", seenEl);
-  if (tries >= 4 && e.c / tries < 0.5) statsLine.append(". Troublesome: give it extra work");
+  if (e?.r?.length >= 4 && [...e.r].filter(x => x === "1").length / e.r.length < 0.5) statsLine.append(". Troublesome: give it extra work");
   updateLastSeen();
 }
 // Today's session: due reviews (shuffled), then new songs in the chosen order, spread across anime.
